@@ -1,0 +1,508 @@
+name: Crear Leonel Completo
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Armar proyecto
+        run: |
+          mkdir -p app/src/main/java/com/example/miasistente app/src/main/assets
+          curl -fLO https://alphacephei.com/vosk/models/vosk-model-small-es-0.42.zip
+          unzip -q vosk-model-small-es-0.42.zip
+          mv vosk-model-small-es-0.42 app/src/main/assets/model
+          cat > app/src/main/java/com/example/miasistente/MainActivity.kt <<'FIN'
+          package com.example.miasistente
+
+          import android.Manifest
+          import android.app.Activity
+          import android.content.Intent
+          import android.net.Uri
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.TextView
+
+          class MainActivity : Activity() {
+              override fun onCreate(b: Bundle?) {
+                  super.onCreate(b)
+                  val caja = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(48, 48, 48, 48) }
+                  caja.setBackgroundColor(android.graphics.Color.rgb(85, 95, 215))
+                  caja.addView(Robot(this), LinearLayout.LayoutParams(450, 495).apply { gravity = android.view.Gravity.CENTER_HORIZONTAL })
+                  val info = TextView(this).apply { textSize = 18f; text = "1. Permite el robot\n2. Activa a Leonel" }
+                  caja.addView(info)
+                  fun boton(t: String, f: () -> Unit) = caja.addView(Button(this).apply { text = t; setOnClickListener { f() } })
+                  boton("1. Permitir robot en pantalla") {
+                      startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                  }
+                  boton("2. Activar a Leonel") {
+                      if (!Settings.canDrawOverlays(this) || checkSelfPermission(Manifest.permission.RECORD_AUDIO) != 0)
+                          info.text = "Faltan permisos: robot o micrófono"
+                      else {
+                          startForegroundService(Intent(this, Leonel::class.java))
+                          info.text = "Preparando... espera a que Leonel diga que está listo"
+                      }
+                  }
+                  boton("Apagar") { stopService(Intent(this, Leonel::class.java)) }
+                  setContentView(caja)
+                  requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.READ_CONTACTS, Manifest.permission.SEND_SMS, Manifest.permission.CALL_PHONE), 1)
+              }
+          }
+          FIN
+          cat > app/src/main/java/com/example/miasistente/Leonel.kt <<'FIN'
+          package com.example.miasistente
+
+          import android.animation.ValueAnimator
+          import android.app.*
+          import android.content.Context
+          import android.content.Intent
+          import android.graphics.*
+          import android.net.Uri
+          import android.os.*
+          import android.provider.ContactsContract.CommonDataKinds.Phone
+          import android.speech.tts.TextToSpeech
+          import android.speech.tts.UtteranceProgressListener
+          import android.view.*
+          import org.json.JSONObject
+          import org.vosk.Model
+          import org.vosk.Recognizer
+          import org.vosk.android.RecognitionListener
+          import org.vosk.android.SpeechService
+          import java.io.File
+          import java.text.Normalizer
+          import java.util.Locale
+
+          class Robot(c: Context) : View(c) {
+              private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+              private var t = 0f
+              var gesto = 1
+              private val anim = ValueAnimator.ofFloat(0f, 6.283f).apply {
+                  duration = 1200; repeatCount = ValueAnimator.INFINITE
+                  addUpdateListener { t = it.animatedValue as Float; invalidate() }
+              }
+              override fun onAttachedToWindow() { super.onAttachedToWindow(); anim.start() }
+              override fun onDetachedFromWindow() { anim.cancel(); super.onDetachedFromWindow() }
+              private fun ovalo(c: Canvas, x: Float, y: Float, w: Float, h: Float, color: Int) {
+                  p.style = Paint.Style.FILL; p.color = color
+                  c.drawOval(x - w / 2, y - h / 2, x + w / 2, y + h / 2, p)
+              }
+              override fun onDraw(c: Canvas) {
+                  c.scale(width / 200f, height / 220f)
+                  val rapido = kotlin.math.sin(t * 3)
+                  c.translate(0f, if (gesto == 2) -20f * kotlin.math.abs(rapido) else 8f * kotlin.math.sin(t))
+                  if (gesto == 3) c.rotate(t * 57.3f, 100f, 110f)
+                  if (gesto == 4) c.rotate(12f * kotlin.math.sin(t * 2), 100f, 110f)
+                  ovalo(c, 100f, 155f, 90f, 100f, Color.WHITE)
+                  for (lado in listOf(-1, 1)) {
+                      c.save()
+                      val angulo = if (gesto == 1 && lado == 1) -60f + 25f * rapido
+                          else if (gesto == 2) lado * -55f
+                          else lado * (-10f - 15f * kotlin.math.sin(t * 2))
+                      c.rotate(angulo, 100f + lado * 45, 135f)
+                      ovalo(c, 100f + lado * 70, 135f, 48f, 22f, Color.WHITE)
+                      c.restore()
+                  }
+                  p.color = Color.WHITE; c.drawRoundRect(35f, 15f, 165f, 110f, 45f, 45f, p)
+                  p.color = Color.rgb(20, 20, 40); c.drawRoundRect(50f, 30f, 150f, 95f, 30f, 30f, p)
+                  p.color = Color.rgb(60, 170, 255); p.style = Paint.Style.STROKE; p.strokeWidth = 7f
+                  if (gesto == 4) {
+                      c.drawCircle(76f, 62f, 9f, p); c.drawLine(113f, 62f, 135f, 62f, p)
+                  } else {
+                      val giro = if (gesto == 3) 360f else 140f
+                      c.drawArc(65f, 52f, 87f, 74f, 200f, giro, false, p)
+                      c.drawArc(113f, 52f, 135f, 74f, 200f, giro, false, p)
+                  }
+              }
+          }
+
+          class Leonel : Service() {
+              private val h = Handler(Looper.getMainLooper())
+              private lateinit var voz: TextToSpeech
+              private var oido: SpeechService? = null
+              private var robot: Robot? = null
+              private var esperando = false
+              private var cargando = false
+              private var mover: android.animation.ValueAnimator? = null
+              private var para: Pair<String, String>? = null
+              private var porLlamar: Pair<String, String>? = null
+              private var texto: String? = null
+              private var alTerminar: (() -> Unit)? = null
+              private val ventanas by lazy { getSystemService(WindowManager::class.java) }
+              private val dormir = Runnable { esperando = false; para = null; texto = null; porLlamar = null; ocultar() }
+
+              override fun onBind(i: Intent?): IBinder? = null
+
+              override fun onCreate() {
+                  super.onCreate()
+                  getSystemService(NotificationManager::class.java)
+                      .createNotificationChannel(NotificationChannel("l", "Leonel", NotificationManager.IMPORTANCE_LOW))
+                  val n = Notification.Builder(this, "l").setContentTitle("Leonel está escuchando")
+                      .setSmallIcon(android.R.drawable.ic_btn_speak_now).build()
+                  if (Build.VERSION.SDK_INT >= 30) startForeground(1, n, 128) else startForeground(1, n)
+                  voz = TextToSpeech(this) { voz.language = Locale("es", "US") }
+                  voz.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                      override fun onStart(id: String?) {}
+                      override fun onDone(id: String?) { h.post { seguir() } }
+                      @Deprecated("") override fun onError(id: String?) { h.post { seguir() } }
+                  })
+              }
+
+              override fun onStartCommand(i: Intent?, f: Int, id: Int): Int {
+                  if (oido == null && !cargando) { cargando = true; cargar() }
+                  return START_NOT_STICKY
+              }
+
+              private fun copiar(ruta: String, d: File) {
+                  val hijos = assets.list(ruta) ?: emptyArray()
+                  if (hijos.isEmpty()) assets.open(ruta).use { e -> d.outputStream().use { e.copyTo(it) } }
+                  else { d.mkdirs(); hijos.forEach { copiar("$ruta/$it", File(d, it)) } }
+              }
+
+              private fun cargar() = Thread {
+                  val carpeta = File(filesDir, "model")
+                  val marca = File(filesDir, "model.ok")
+                  if (!marca.exists()) { copiar("model", carpeta); marca.createNewFile() }
+                  val m = Model(carpeta.absolutePath)
+                  h.post {
+                      oido = SpeechService(Recognizer(m, 16000f), 16000f).also { it.startListening(escucha) }
+                      decir("Leonel listo")
+                  }
+              }.start()
+
+              private val escucha = object : RecognitionListener {
+                  override fun onPartialResult(s: String?) {}
+                  override fun onFinalResult(s: String?) {}
+                  override fun onTimeout() {}
+                  override fun onError(e: Exception?) {}
+                  override fun onResult(s: String?) {
+                      val f = limpiar(JSONObject(s ?: "{}").optString("text"))
+                      if (f.isBlank()) return
+                      val llamada = Regex("\\b(leonel|lionel|leonela)\\b").find(f)
+                      if (llamada != null) {
+                          val resto = f.substring(llamada.range.last + 1).trim()
+                          mostrar()
+                          esperando = true
+                          decir("A sus órdenes, amo") { if (resto.isNotEmpty()) ejecutar(resto) }
+                      } else if (esperando) ejecutar(f)
+                  }
+              }
+
+              private fun decir(frase: String, despues: (() -> Unit)? = null) {
+                  oido?.setPause(true)
+                  robot?.gesto = when {
+                      frase.startsWith("A sus") -> 1
+                      frase.startsWith("Abriendo") -> 2
+                      frase.startsWith("Enviado") -> 3
+                      frase.startsWith("No") -> 4
+                      else -> 1
+                  }
+                  alTerminar = despues
+                  h.removeCallbacks(dormir)
+                  voz.speak(frase, TextToSpeech.QUEUE_FLUSH, null, "l")
+                  h.postDelayed(respaldo, 6000L + frase.length * 90L)
+              }
+
+              private val respaldo = Runnable { seguir() }
+
+              private fun seguir() {
+                  h.removeCallbacks(respaldo)
+                  oido?.reset()
+                  oido?.setPause(false)
+                  h.postDelayed(dormir, 8000)
+                  val tarea = alTerminar
+                  alTerminar = null
+                  tarea?.invoke()
+              }
+
+              private fun mostrar() {
+                  if (robot != null) return
+                  val lp = WindowManager.LayoutParams(300, 330, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                      PixelFormat.TRANSLUCENT)
+                  lp.gravity = Gravity.BOTTOM or Gravity.END
+                  val nuevo = Robot(this)
+                  robot = nuevo
+                  ventanas.addView(nuevo, lp)
+                  val ancho = (resources.displayMetrics.widthPixels - 300).toFloat()
+                  mover = android.animation.ValueAnimator.ofFloat(-300f, ancho, ancho / 3).apply {
+                      duration = 3500
+                      repeatMode = android.animation.ValueAnimator.REVERSE
+                      repeatCount = android.animation.ValueAnimator.INFINITE
+                      addUpdateListener {
+                          lp.x = (it.animatedValue as Float).toInt()
+                          if (robot === nuevo) ventanas.updateViewLayout(nuevo, lp)
+                      }
+                      start()
+                  }
+              }
+
+              private fun ocultar() { mover?.cancel(); robot?.let { ventanas.removeView(it) }; robot = null }
+
+              private fun limpiar(s: String) = Normalizer.normalize(s.lowercase(), Normalizer.Form.NFD)
+                  .replace(Regex("\\p{Mn}+"), "").trim()
+
+              private fun clave(s: String) = limpiar(s).replace(Regex("[^a-z0-9]"), "")
+
+              private fun ejecutar(f: String) {
+                  val m = Regex("(?:manda|mandale|envia|enviale)(?: un)? mensaje a (.+?) (?:que diga|diciendo que|diciendo|que) (.+)").find(f)
+                  val datos = getSharedPreferences("asistente", MODE_PRIVATE)
+                  val llamando = porLlamar
+                  if (llamando != null) {
+                      if (f == "si" || f.startsWith("si ")) {
+                          porLlamar = null
+                          if (checkSelfPermission(android.Manifest.permission.CALL_PHONE) != 0) return decir("No tengo permiso para llamar")
+                          esperando = false
+                          return decir("Llamando") {
+                              startActivity(Intent(Intent.ACTION_CALL, Uri.parse("tel:" + Uri.encode(llamando.second)))
+                                  .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                          }
+                      }
+                      if (f == "no" || f.startsWith("cancela")) { porLlamar = null; return decir("Cancelado") }
+                      return decir("Llamo a ${llamando.first}? Diga sí o no")
+                  }
+                  val pendiente = para
+                  val cuerpo = texto
+                  if (pendiente != null && cuerpo == null) {
+                      texto = f
+                      return confirmar()
+                  }
+                  if (pendiente != null && cuerpo != null) {
+                      if (f == "si" || f.startsWith("si ")) {
+                          val sms = android.telephony.SmsManager.getDefault()
+                          sms.sendMultipartTextMessage(pendiente.second, null, sms.divideMessage(cuerpo), null, null)
+                          para = null; texto = null; esperando = false
+                          return decir("Enviado, amo")
+                      }
+                      if (f == "no" || f.startsWith("cancela")) {
+                          para = null; texto = null
+                          return decir("Cancelado")
+                      }
+                      return confirmar()
+                  }
+                  val llama = Regex("^(?:llama|llamar|llamame|marca)(?: a| al)? (.+)").find(f)
+                  if (llama != null) return llamar(llama.groupValues[1])
+                  if (f.contains("que hora") || f.contains("la hora"))
+                      return decir("Son las " + java.text.SimpleDateFormat("h:mm", Locale.US).format(java.util.Date()))
+                  if (f.contains("bateria"))
+                      return decir("Batería al " + getSystemService(BatteryManager::class.java)
+                          .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) + " por ciento")
+                  if (f.contains("linterna")) return linterna(!f.contains("apaga"))
+                  val busca = Regex("^(?:busca|buscame|averigua|investiga|dime que es|dime quien es|que es|quien es|quien fue|cuentame de)(?: en google| en internet| sobre| de)? (.+)").find(f)
+                  if (busca != null) return buscar(busca.groupValues[1].trim())
+                  val w = "(?:whatsapp|guasap|guasa|wasap|wasa|guatsap|chat)"
+                  val orden = "(?:manda|mandale|envia|enviale)(?: un)?"
+                  val wa = Regex("$orden(?: mensaje)?(?: por| de)? $w a (.+?) (?:que diga|diciendo|que) (.+)").find(f)
+                      ?: Regex("$orden mensaje a (.+?) por $w (?:que diga|diciendo|que) (.+)").find(f)
+                  if (wa != null) return mandar(wa.groupValues[1], wa.groupValues[2], true)
+                  val solo = Regex("(?:manda|mandale|envia|enviale)(?: un)? mensaje a (.+)").find(f)
+                  when {
+                      m != null -> mandar(m.groupValues[1], m.groupValues[2])
+                      solo != null -> mandar(solo.groupValues[1], null)
+                      f.startsWith("abre ") || f.startsWith("abrir ") || f.startsWith("abreme ") -> abrir(f.substringAfter(" "))
+                      f.startsWith("recuerda ") -> {
+                          datos.edit().putString("p", datos.getString("p", "") + " " + f.substringAfter(" ") + ".").apply()
+                          decir("Anotado")
+                      }
+                      f.contains("pendientes") -> decir(datos.getString("p", "No tiene pendientes")!!)
+                      f.contains("apagate") -> decir("Hasta luego") { stopSelf() }
+                      else -> decir("No entendí")
+                  }
+              }
+
+              private fun abrir(dicho: String) {
+                  val apodos = "yutu=youtube,tienda=playstore,crom=chrome,clod=claude,cloud=claude,claudio=claude," +
+                      "sapia=zapya,zapia=zapya,visor=htmlviewer,reproductor=xplayer,paiton=python,piton=python,acod=acode," +
+                      "caballero=hollowknight,fuego=freefire,sangre=bloodstrike,cartas=animetcg,emulador=ppsspp," +
+                      "monstruo=neomonsters,feisbu=lite,facebook=lite,dipsi=deepseek,guasa=whatsapp,telegran=telegram," +
+                      "instagran=instagram,tiktok=tiktok,fotos=galeria"
+                  val dichoClave = clave(dicho)
+                  val apodo = apodos.split(",").map { it.split("=") }.firstOrNull { dichoClave.contains(it[0]) }
+                  val buscado = apodo?.get(1) ?: dichoClave
+                  if (buscado.isEmpty()) return decir("No entendí")
+                  val apps = packageManager.queryIntentActivities(
+                      Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+                      .map { clave(it.loadLabel(packageManager).toString()) to it.activityInfo.packageName }
+                  val app = apps.firstOrNull { it.first == buscado } ?: apps.firstOrNull { it.first.contains(buscado) }
+                  val i = app?.let { packageManager.getLaunchIntentForPackage(it.second) }
+                      ?: return decir("No encontré $dicho")
+                  esperando = false
+                  decir("Abriendo") { startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+              }
+
+              private fun mandar(nombre: String, cuerpo: String?, porChat: Boolean = false) {
+                  if (checkSelfPermission(android.Manifest.permission.READ_CONTACTS) != 0 ||
+                      checkSelfPermission(android.Manifest.permission.SEND_SMS) != 0) return decir("No tengo permisos de contactos o mensajes")
+                  var hallado: Pair<String, String>? = null
+                  contentResolver.query(Phone.CONTENT_URI, arrayOf(Phone.DISPLAY_NAME, Phone.NUMBER), null, null, null)?.use {
+                      while (it.moveToNext()) {
+                          val n = it.getString(0) ?: continue
+                          val num = it.getString(1) ?: continue
+                          if (clave(n) == clave(nombre)) { hallado = n to num; break }
+                          if (hallado == null && clave(n).contains(clave(nombre))) hallado = n to num
+                      }
+                  }
+                  if (porChat) {
+                      val c = hallado ?: return decir("No encontré a $nombre")
+                      return wasap(c.second, cuerpo ?: "")
+                  }
+                  para = hallado ?: return decir("No encontré a $nombre")
+                  texto = cuerpo
+                  esperando = true
+                  if (cuerpo == null) decir("Qué le digo") else confirmar()
+              }
+
+              private fun llamar(nombre: String) {
+                  if (checkSelfPermission(android.Manifest.permission.READ_CONTACTS) != 0) return decir("Falta el permiso de contactos")
+                  var hallado: Pair<String, String>? = null
+                  contentResolver.query(Phone.CONTENT_URI, arrayOf(Phone.DISPLAY_NAME, Phone.NUMBER), null, null, null)?.use {
+                      while (it.moveToNext()) {
+                          val n = it.getString(0) ?: continue
+                          val num = it.getString(1) ?: continue
+                          if (clave(n) == clave(nombre)) { hallado = n to num; break }
+                          if (hallado == null && clave(n).contains(clave(nombre))) hallado = n to num
+                      }
+                  }
+                  val c = hallado ?: return decir("No encontré a $nombre")
+                  porLlamar = c
+                  esperando = true
+                  decir("Llamo a ${c.first}? Diga sí o no")
+              }
+
+              private fun linterna(encender: Boolean) {
+                  try {
+                      val camaras = getSystemService(android.hardware.camera2.CameraManager::class.java)
+                      camaras.setTorchMode(camaras.cameraIdList[0], encender)
+                      decir(if (encender) "Linterna encendida" else "Linterna apagada")
+                  } catch (e: Exception) { decir("No pude usar la linterna") }
+              }
+
+              private fun buscar(tema: String) {
+                  esperando = false
+                  val web = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(tema)))
+                      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                  decir("Buscando $tema") {
+                      startActivity(web)
+                      Thread {
+                          val resumen = try {
+                              val url = java.net.URL("https://es.wikipedia.org/w/api.php?action=query&generator=search" +
+                                  "&gsrlimit=1&prop=extracts&exintro&explaintext&exsentences=2&format=json&formatversion=2" +
+                                  "&gsrsearch=" + Uri.encode(tema))
+                              val con = url.openConnection() as java.net.HttpURLConnection
+                              con.setRequestProperty("User-Agent", "LeonelAsistente/1.0")
+                              con.connectTimeout = 6000; con.readTimeout = 6000
+                              JSONObject(con.inputStream.bufferedReader().readText()).getJSONObject("query")
+                                  .getJSONArray("pages").getJSONObject(0).optString("extract")
+                          } catch (e: Exception) { "" }
+                          h.post {
+                              if (resumen.isNotBlank()) decir(resumen)
+                              else decir("No pude leer la respuesta")
+                          }
+                      }.start()
+                  }
+              }
+
+              private fun wasap(numero: String, cuerpo: String) {
+                  var n = numero.filter { it.isDigit() }
+                  if (n.startsWith("00")) n = n.drop(2)
+                  if (n.length == 8) n = "53$n"
+                  val enlace = Uri.parse("https://wa.me/$n?text=" + Uri.encode(cuerpo))
+                  val app = listOf("com.whatsapp", "com.whatsapp.w4b")
+                      .firstOrNull { packageManager.getLaunchIntentForPackage(it) != null }
+                      ?: return decir("No encontré WhatsApp")
+                  esperando = false
+                  decir("Abriendo, toque enviar") {
+                      startActivity(Intent(Intent.ACTION_VIEW, enlace).setPackage(app).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                  }
+              }
+
+              private fun confirmar() = decir("Envío a ${para?.first}: $texto. Diga sí o no")
+
+              override fun onDestroy() {
+                  oido?.stop(); oido?.shutdown()
+                  h.removeCallbacksAndMessages(null)
+                  ocultar()
+                  voz.shutdown()
+                  super.onDestroy()
+              }
+          }
+          FIN
+          cat > app/src/main/AndroidManifest.xml <<'FIN'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.RECORD_AUDIO" />
+              <uses-permission android:name="android.permission.READ_CONTACTS" />
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.SEND_SMS" />
+              <uses-permission android:name="android.permission.CALL_PHONE" />
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <queries>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN" />
+                      <category android:name="android.intent.category.LAUNCHER" />
+                  </intent>
+                  <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
+              </queries>
+              <application android:label="Leonel" android:theme="@android:style/Theme.DeviceDefault">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <service android:name=".Leonel" android:foregroundServiceType="microphone" />
+              </application>
+          </manifest>
+          FIN
+          echo 'android.useAndroidX=true' > gradle.properties
+          cat > settings.gradle <<'FIN'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          FIN
+          cat > build.gradle <<'FIN'
+          plugins {
+            id 'com.android.application' version '8.7.3' apply false
+            id 'org.jetbrains.kotlin.android' version '2.0.21' apply false
+          }
+          FIN
+          cat > app/build.gradle <<'FIN'
+          plugins {
+            id 'com.android.application'
+            id 'org.jetbrains.kotlin.android'
+          }
+          android {
+            namespace 'com.example.miasistente'
+            compileSdk 35
+            defaultConfig {
+              applicationId 'com.example.miasistente'
+              minSdk 26
+              targetSdk 30
+              versionCode 6
+              versionName '3.0'
+              ndk { abiFilters 'armeabi-v7a', 'arm64-v8a' }
+            }
+            lint { checkReleaseBuilds false }
+            compileOptions {
+              sourceCompatibility JavaVersion.VERSION_17
+              targetCompatibility JavaVersion.VERSION_17
+            }
+            kotlinOptions { jvmTarget = '17' }
+          }
+          dependencies {
+            implementation 'net.java.dev.jna:jna:5.13.0@aar'
+            implementation 'com.alphacephei:vosk-android:0.3.47@aar'
+          }
+          FIN
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LeonelCompleto
+          path: app/build/outputs/apk/debug/app-debug.apk
